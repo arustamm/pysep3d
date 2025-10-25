@@ -1,0 +1,13 @@
+Metadata-Version: 2.4
+Name: pysep3d
+Version: 0.1.0
+Summary: Scalable seismic processing pipeline using Dask and PyArrow.
+Author-email: Your Name <your.email@example.com>
+License: MIT
+Keywords: seismic,dask,pyarrow,geophysics,processing
+Requires-Python: >=3.9
+Description-Content-Type: text/markdown
+Requires-Dist: dask[dataframe]>=2024.1.1
+Requires-Dist: pandas>=2.0.0
+Requires-Dist: pyarrow>=14.0.0
+Requires-Dist: fsspec>=2023.10.0

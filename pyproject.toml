@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=61.0.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pysep3d"                                   # Your chosen package name
+version = "0.1.0"
+authors = [
+    {name = "Your Name", email = "your.email@example.com"},
+]
+description = "Scalable seismic processing pipeline using Dask and PyArrow."
+readme = "README.md"
+requires-python = ">=3.9"                           # Specify minimum Python version
+keywords = ["seismic", "dask", "pyarrow", "geophysics", "processing"]
+license = {text = "MIT"}                            # Choose an appropriate open-source license
+dependencies = [                                    # Core dependencies
+    "dask[dataframe]>=2024.1.1",
+    "pandas>=2.0.0",
+    "pyarrow>=14.0.0",
+    "fsspec>=2023.10.0",                            # Often needed for dask/parquet IO
+]
+
+[tool.setuptools.packages]
+find = {where = ["src"]}
