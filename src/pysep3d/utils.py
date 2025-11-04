@@ -289,7 +289,7 @@ def segy_to_parquet(file: pathlib.PosixPath, path_to_save: str, headers: Dict, b
                 # --- 2. NEW HEADER LOGIC ---
                 # Read the raw 240-byte headers for the entire batch
                 # Shape: (batch_size, 240)
-                raw_headers_batch = np.stack([h.buf for h in f.header[start:end]])
+                raw_headers_batch = np.stack([f.header[j].buf for j in range(start, end)])
 
                 for col_name, read_spec in headers.items():
                     read_method = read_spec[0]
@@ -301,7 +301,7 @@ def segy_to_parquet(file: pathlib.PosixPath, path_to_save: str, headers: Dict, b
                         
                         # Ensure native byte order
                         if h_arr.dtype.byteorder not in ('=', '|'):
-                             h_arr = h_arr.astype(h_arr.dtype.type) # Cast to native
+                             h_arr = h_arr.astype(h_arr.dtype.newbyteorder('='), copy=False)
                     
                     elif read_method == "bytes":
                         # Custom byte extraction
@@ -332,7 +332,7 @@ def segy_to_parquet(file: pathlib.PosixPath, path_to_save: str, headers: Dict, b
 
                         # Make slice contiguous, view as big-endian, then cast to native
                         h_arr = np.ascontiguousarray(byte_slice).view(source_dtype).flatten()
-                        h_arr = h_arr.astype(target_dtype)
+                        h_arr = h_arr.byteswap().newbyteorder()
                     
                     else:
                          raise ValueError(f"Unknown read method: {read_method}")

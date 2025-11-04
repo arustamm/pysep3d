@@ -6,71 +6,6 @@ import numpy as np
 import pandas as pd
 import pyarrow as pa
 
-SEP3D_SCHEMA = pa.schema([
-    pa.field("data", pa.list_(pa.float32())),
-    pa.field("tracl", pa.int32()),
-    pa.field("tracr", pa.int32()),
-    pa.field("fldr", pa.int32()),
-    pa.field("tracf", pa.int32()),
-    pa.field("shotstn", pa.int32()),
-    pa.field("binpt", pa.int32()),
-    pa.field("trid", pa.int32()),
-    pa.field("nominalshotline", pa.int32()),
-    pa.field("duse", pa.int32()),
-    pa.field("offset", pa.float32()),
-    pa.field("gelev", pa.float32()),
-    pa.field("selev", pa.float32()),
-    pa.field("sdepth", pa.float32()),
-    pa.field("gdel", pa.float32()),
-    pa.field("sdel", pa.float32()),
-    pa.field("gwdep", pa.float32()),
-    pa.field("sx", pa.float32()),
-    pa.field("sy", pa.float32()),
-    pa.field("rx", pa.float32()),
-    pa.field("ry", pa.float32()),
-    pa.field("acqdateyyddd", pa.int32()),
-    pa.field("nodewatvel", pa.int32()),
-    pa.field("rustart0", pa.int32()),
-    pa.field("rustart1", pa.int32()),
-    pa.field("ns", pa.int32()),
-    pa.field("dt", pa.int32()),
-    pa.field("gain", pa.int32()),
-    pa.field("shotcode", pa.int32()),
-    pa.field("uniquenodeid", pa.int32()),
-    pa.field("Sou_X", pa.int32()),
-    pa.field("Sou_Y", pa.int32()),
-    pa.field("Rec_X", pa.int32()),
-    pa.field("Rec_Y", pa.int32()),
-    pa.field("ruend0", pa.int32()),
-    pa.field("ruend1", pa.int32()),
-    pa.field("clkcorr", pa.int32()),
-    pa.field("trwf", pa.int32()),
-    pa.field("binline", pa.int32()),
-    pa.field("acqtimehhmmss", pa.int32()),
-    pa.field("gunarray_p_s", pa.int32()),
-    pa.field("cdpx", pa.float32()),
-    pa.field("cdpy", pa.float32()),
-    pa.field("uniquerecid", pa.int32()),
-    pa.field("azimuth", pa.int32()),
-    pa.field("recsta", pa.int32()),
-    pa.field("comptypeHGxGyGz", pa.int32()),
-    pa.field("pitchdeg", pa.int32()),
-    pa.field("vesselpassno", pa.int32()),
-    pa.field("nodeid", pa.int32()),
-    pa.field("rolldeg", pa.int32()),
-    pa.field("reclineno", pa.int32()),
-    pa.field("shttime0", pa.int32()),
-    pa.field("shttime1", pa.int32()),
-    pa.field("clkdriftnano", pa.int32()),
-    pa.field("deghdrsscalar", pa.int32()),
-    pa.field("deghdrscounit", pa.int32()),
-    pa.field("pitchcorrdeg", pa.int32()),
-    pa.field("rollcorrdeg", pa.int32()),
-    pa.field("vertgeophaseshift", pa.int32()),
-    pa.field("vertgeotimeshift", pa.int32()),
-    pa.field("data_record_number", pa.int32()),
-])
-
 
 class PyArrowReader(ReaderStep):
     """
@@ -360,11 +295,13 @@ class Infill(Sep3DStep):
     Fills missing bins with empty traces for each group.
     This step should be run after Binning and Stacking.
     """
-    def __init__(self, grid_params: List[Dict[str, Any]], ns: int, infill_by: Union[str, List[str]]):
+    def __init__(self, grid_params: List[Dict[str, Any]], ns: int, 
+                 infill_by: Union[str, List[str]],
+                 bin_cols: List[str] = ['bin_sx', 'bin_sy']):
         super().__init__("Infill", grid_params=grid_params, ns=ns, infill_by=infill_by)
         self.grid_params = grid_params
         self.ns = ns
-        
+        self.bin_cols = bin_cols
         # Robustly handle whether infill_by is a string or a list of strings.
         if isinstance(infill_by, str):
             self.infill_by = [infill_by]
@@ -376,7 +313,7 @@ class Infill(Sep3DStep):
         ng_y = grid_params[1]['ng']
         x_bins = np.arange(ng_x)
         y_bins = np.arange(ng_y)
-        self.full_grid_index = pd.MultiIndex.from_product([x_bins, y_bins], names=['bin_sx', 'bin_sy'])
+        self.full_grid_index = pd.MultiIndex.from_product([x_bins, y_bins], names=self.bin_cols)
 
     def apply(self, ddf: dd.DataFrame) -> dd.DataFrame:
         # The output schema is identical to the input schema
@@ -399,7 +336,7 @@ class Infill(Sep3DStep):
             # -------------------------------------------------------------------
 
             # Set bin indices as the index for easy reindexing
-            group = group.set_index(['bin_sx', 'bin_sy'])
+            group = group.set_index(self.bin_cols)
             
             # Reindex to the full grid, creating NaNs for missing bins
             infilled = group.reindex(self.full_grid_index)
@@ -430,6 +367,117 @@ class Infill(Sep3DStep):
         # Group by the specified key (e.g., 'uniquenodeid') and apply the infill function
         return ddf.groupby(self.infill_by).apply(_infill_group, meta=meta, include_groups=False).reset_index(drop=True)
 
+
+class Enumerate(Sep3DStep):
+    """
+    Assigns a unique, sequential integer ID to groups of rows based on the
+    values in one or more columns. This is a Dask equivalent of 
+    np.unique(..., return_inverse=True) and triggers a shuffle.
+    
+    It can optionally round columns before grouping, which is useful for
+    enumerating physical coordinates.
+    """
+    def __init__(self, 
+                 group_by_cols: List[str], 
+                 new_col_name: str, 
+                 precision: Optional[Dict[str, int]] = None):
+        """
+        Args:
+            group_by_cols: List of column names to group by (e.g., ['rx', 'ry']).
+            new_col_name: The name for the new ID column (e.g., 'global_receiver_id').
+            precision: Optional dict mapping column names to an integer 
+                       precision for rounding before grouping. 
+                       E.g., {'rx': 0, 'ry': 0} rounds to the nearest integer.
+        """
+        super().__init__("Enumerate", 
+                         group_by_cols=group_by_cols, 
+                         new_col_name=new_col_name, 
+                         precision=precision)
+        self.group_by_cols = group_by_cols
+        self.new_col_name = new_col_name
+
+    def apply(self, ddf: dd.DataFrame) -> dd.DataFrame:
+    
+        # 2. Use groupby().ngroup() to get unique, sequential IDs
+        # This is the Dask operation that performs the global enumeration.
+        unique_combinations = ddf[self.group_by_cols].drop_duplicates().compute()
+        
+        # IMPORTANT: Sort to ensure deterministic, consistent ordering
+        unique_combinations = unique_combinations.sort_values(
+            by=self.group_by_cols
+        ).reset_index(drop=True)
+        
+        # Assign sequential IDs
+        unique_combinations[self.new_col_name] = np.arange(
+            len(unique_combinations), 
+            dtype=np.int32
+        )
+        
+        # Step 3: Convert to Dask DataFrame with SINGLE partition
+        # This is crucial - multiple partitions can cause merge issues
+        global_id_map = dd.from_pandas(unique_combinations, npartitions=1)
+
+        result_ddf = ddf.merge(
+            global_id_map,
+            on=self.group_by_cols,
+            how='left'
+        )
+        
+        return result_ddf
+
+class Rotate(Sep3DStep):
+    """
+    Applies a 2D coordinate rotation to a pair of columns (x, y) by a 
+    given angle. This is an embarrassingly parallel step.
+    
+    The rotation formula is:
+    x' = x * cos(theta) - y * sin(theta)
+    y' = x * sin(theta) + y * cos(theta)
+    """
+    def __init__(self, 
+                 x_col: str, 
+                 y_col: str, 
+                 angle_degrees: float, 
+                 new_x_col: str, 
+                 new_y_col: str):
+        """
+        Args:
+            x_col: The name of the column containing x-coordinates.
+            y_col: The name of the column containing y-coordinates.
+            angle_degrees: The rotation angle in degrees (counter-clockwise).
+            new_x_col: The name for the new rotated x-column (e.g., 'sx_rot').
+            new_y_col: The name for the new rotated y-column (e.g., 'sy_rot').
+        """
+        super().__init__("Rotate", 
+                         x_col=x_col, y_col=y_col, 
+                         angle_degrees=angle_degrees, 
+                         new_x_col=new_x_col, new_y_col=new_y_col)
+        self.x_col = x_col
+        self.y_col = y_col
+        self.angle_degrees = angle_degrees
+        self.new_x_col = new_x_col
+        self.new_y_col = new_y_col
+        
+        # Pre-calculate trig values in radians
+        angle_rad = np.deg2rad(self.angle_degrees)
+        self.cos_theta = np.cos(angle_rad)
+        self.sin_theta = np.sin(angle_rad)
+
+    def apply(self, ddf: dd.DataFrame) -> dd.DataFrame:
+        
+        # Use ddf.assign() to create the new columns in parallel
+        # We use .astype(np.float64) to ensure Dask metadata is correct
+        result_ddf = ddf.assign(**{
+            self.new_x_col: lambda df: (
+                df[self.x_col] * self.cos_theta - df[self.y_col] * self.sin_theta
+            ).astype(np.int32),
+            
+            self.new_y_col: lambda df: (
+                df[self.x_col] * self.sin_theta + df[self.y_col] * self.cos_theta
+            ).astype(np.int32)
+        })
+        
+        return result_ddf
 
 def series_to_pyarrow(series):
     arr = pa.array(series)

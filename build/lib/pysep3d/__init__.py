@@ -11,6 +11,8 @@ from .sep3d import (
     Stack,
     ConvertDtype,
     Infill,
+    Enumerate,
+    Rotate
 )
 # from .utils import (
 #     convert_survey_to_zarrvector,
@@ -35,6 +37,8 @@ __all__ = [
     'Stack',
     'ConvertDtype',
     'Infill',
+    'Enumerate',
+    'Rotate',
     
     # Conversion functions
     # 'convert_survey_to_zarrvector',
