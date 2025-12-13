@@ -14,6 +14,32 @@ from typing import List, Dict, Tuple
  # Configure logging
 logging.basicConfig(filename='segy_to_parquet.log', level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s', filemode='w')
 
+def calculate_grid_params(x_min: float, x_max: float, y_min: float, y_max: float, bin_size: float) -> list:
+    """
+    Calculates the number of grid points (ng) for X and Y dimensions.
+
+    Args:
+        x_min: The minimum X coordinate (e.g., sx).
+        x_max: The maximum X coordinate.
+        y_min: The minimum Y coordinate (e.g., sy).
+        y_max: The maximum Y coordinate.
+        bin_size: The desired size of each square bin.
+
+    Returns:
+        A list of dictionaries formatted for the Bin step.
+    """
+    # Use ceiling division to ensure the grid covers the entire range.
+    # Add 1 to include the last bin edge.
+    ng_x = int(np.ceil((x_max - x_min) / bin_size)) + 1
+    ng_y = int(np.ceil((y_max - y_min) / bin_size)) + 1
+    
+    print(f"Calculated Grid Size: Nx = {ng_x}, Ny = {ng_y}")
+
+    grid_params = [
+        {"ng": ng_x, "og": x_min, "dg": bin_size},
+        {"ng": ng_y, "og": y_min, "dg": bin_size},
+    ]
+    return grid_params
 
 def parse_history_file(h_file_path: str) -> Dict:
     """

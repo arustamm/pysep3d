@@ -3,16 +3,29 @@
 from .pipeline import DaskPipeline
 from .step import ProcessingStep, ReaderStep, WriterStep
 from .sep3d import (
+    Sep3DStep,
     PyArrowReader,
     PyArrowWriter,
     Window,
     Bin,
     Sort,
     Stack,
-    ConvertDtype,
+    AsType,
     Infill,
     Enumerate,
-    Rotate
+    Rotate,
+    Merge,
+    PZsum,
+    Bandpass,
+    SetIndex,
+    ComplexToFloat,
+    FloatToComplex,
+    FFT,
+    Subsample,
+    Math,
+    HMO,
+    PartitionByHeader,
+    FilterByValues,
 )
 # from .utils import (
 #     convert_survey_to_zarrvector,
@@ -29,17 +42,29 @@ __all__ = [
     'WriterStep',
     
     # Processing steps
+    'Sep3DStep',
     'PyArrowReader',
     'PyArrowWriter',
     'Window',
     'Bin',
     'Sort',
     'Stack',
-    'ConvertDtype',
+    'AsType',
     'Infill',
     'Enumerate',
     'Rotate',
-    
+    'Merge',
+    'PZsum',
+    'Bandpass',
+    'SetIndex',
+    'ComplexToFloat',   
+    'FloatToComplex',
+    'FFT',
+    'Subsample',
+    'Math',
+    'HMO',
+    'PartitionByHeader',
+    'FilterByValues',
     # Conversion functions
     # 'convert_survey_to_zarrvector',
     # 'get_files_with_extension',

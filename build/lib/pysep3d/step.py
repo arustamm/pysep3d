@@ -58,8 +58,7 @@ class ReaderStep(ProcessingStep):
             "It is used by DaskPipeline.execute() for initialization."
         )
 
-    # --- New Helper Method for the Pipeline ---
-    def read(self) -> dd.DataFrame:
+    def create(self) -> dd.DataFrame:
         
         # 1. Convert the 'window_pars' (self.kwargs) into the Dask 'filters' format
         read_filters = []

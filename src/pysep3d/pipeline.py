@@ -3,11 +3,14 @@ from typing import List, Optional
 import dask.dataframe as dd
 
 class DaskPipeline:
-    def __init__(self):
+    def __init__(self, steps: Optional[List[ProcessingStep]] = []):
         self.steps: List[ProcessingStep] = []
         self.reader: Optional[ReaderStep] = None
         self.writer: Optional[WriterStep] = None
-
+        if steps:
+            for step in steps:
+                self.add(step)
+           
     def add(self, step: ProcessingStep):
         """Add a processing step to the end of the chain."""
         if self.reader is None and not isinstance(step, ReaderStep):
@@ -31,7 +34,7 @@ class DaskPipeline:
                 raise ValueError("Cannot add processing steps after the WriterStep has been added.")
             self.steps.append(step)
 
-    def execute(self):
+    def execute(self, return_pandas: bool = True):
         """
         Executes the entire lazy Dask graph and writes the output.
         Returns a Dask Delayed object representing the write operation.
@@ -40,7 +43,7 @@ class DaskPipeline:
         # 1. Initialize the Dask DataFrame (Lazy Read)
         if self.reader is None:
             raise RuntimeError("Cannot execute pipeline: A ReaderStep must be added first.")
-        ddf = self.reader.read()
+        ddf = self.reader.create()
         print(f"Initial Dask DataFrame created with {ddf.npartitions} partitions.")
 
         # 2. Chain the steps
@@ -50,5 +53,7 @@ class DaskPipeline:
         # 3. Write the output
         if self.writer:
             self.writer.write(ddf)
-        else:
+        elif return_pandas:
             return ddf.compute()
+        else:
+            return ddf
