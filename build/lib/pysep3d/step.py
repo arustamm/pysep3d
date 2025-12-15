@@ -50,9 +50,6 @@ class ReaderStep(ProcessingStep):
         # This implementation simply returns a placeholder Dask DataFrame 
         # (or raises an error if improperly chained).
         
-        # If the pipeline is designed correctly, this method should only be
-        # used *outside* the loop to gather parameters.
-        
         raise RuntimeError(
             "ReaderStep.apply() should not be called within the execution loop. "
             "It is used by DaskPipeline.execute() for initialization."
@@ -60,7 +57,6 @@ class ReaderStep(ProcessingStep):
 
     def create(self) -> dd.DataFrame:
         
-        # 1. Convert the 'window_pars' (self.kwargs) into the Dask 'filters' format
         read_filters = []
         
         for col_name, params in self.window_pars.items():
@@ -69,7 +65,6 @@ class ReaderStep(ProcessingStep):
             if 'max' in params:
                 read_filters.append((col_name, '<=', params['max']))
         
-        # 2. Call dd.read_parquet with the filters
         return dd.read_parquet(
             self.path,
             columns=self.columns,
@@ -99,9 +94,6 @@ class WriterStep(ProcessingStep):
         # orchestrator that the DDF needs to be created first.
         # This implementation simply returns a placeholder Dask DataFrame 
         # (or raises an error if improperly chained).
-        
-        # If the pipeline is designed correctly, this method should only be
-        # used *outside* the loop to gather parameters.
         
         raise RuntimeError(
             "WriterStep.apply() should not be called within the execution loop. "

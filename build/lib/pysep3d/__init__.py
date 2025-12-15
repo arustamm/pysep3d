@@ -3,7 +3,6 @@
 from .pipeline import DaskPipeline
 from .step import ProcessingStep, ReaderStep, WriterStep
 from .sep3d import (
-    Sep3DStep,
     PyArrowReader,
     PyArrowWriter,
     Window,
@@ -26,6 +25,7 @@ from .sep3d import (
     HMO,
     PartitionByHeader,
     FilterByValues,
+    SplitTrace
 )
 # from .utils import (
 #     convert_survey_to_zarrvector,
@@ -65,6 +65,7 @@ __all__ = [
     'HMO',
     'PartitionByHeader',
     'FilterByValues',
+    'SplitTrace',
     # Conversion functions
     # 'convert_survey_to_zarrvector',
     # 'get_files_with_extension',

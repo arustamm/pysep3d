@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 import pyarrow as pa
 from scipy.signal import butter, sosfiltfilt, sosfilt
-
+from scipy.interpolate import interp1d
 
 class PyArrowReader(ReaderStep):
     """
@@ -68,47 +68,8 @@ class PyArrowWriter(WriterStep):
                 name_function=self.name_function,
                 **self.parq_kw
             )
-
-class Sep3DStep(ProcessingStep):
-    """
-    Base class for all steps in the Sep3D pipeline.
-    Each step must implement the apply() method that takes a Dask DataFrame
-    and returns a transformed Dask DataFrame.
-    """
-    def __init__(self, name: str, **kwargs):
-        super().__init__(name, **kwargs)
-        self.schema_updates: Dict[str, pa.DataType] = {}
-    
-    def set_meta(self, ddf: dd.DataFrame) -> dd.DataFrame:
-        """
-        Enforces schema on the Dask DataFrame using map_partitions.
-        This is called after a step's transformation (like Bin.apply)
-        to stabilize the metadata before a shuffle (like Sort.apply).
-        """
-        # 1. Start with the input DataFrame's columns
-        meta_dict = {}
-        for col in ddf.columns:
-            # Try to get the PyArrow type from the existing Dask metadata
-            meta_dict[col] = pd.Series([], dtype=ddf._meta[col].dtype)
-            
-        # 2. Apply any step-specific schema updates
-        for col, pa_type in self.schema_updates.items():
-            if col in ddf.columns:
-                # Use the PyArrow type's Pandas/NumPy equivalent for the metadata Series
-                meta_dict[col] = pd.Series([], dtype=pd.ArrowDtype(pa_type))
-            # Note: This automatically handles new columns created in 'apply'
-
-        # 3. Create the final Pandas metadata object
-        new_meta = pd.DataFrame(meta_dict)
-
-        # 4. Apply map_partitions (the zero-cost schema enforcement)
-        def pass_through(df: pd.DataFrame) -> pd.DataFrame:
-            return df
         
-        # NOTE: map_partitions is preferred for forcing metadata before a shuffle
-        return ddf.map_partitions(pass_through, meta=new_meta)
-        
-class AsType(Sep3DStep):
+class AsType(ProcessingStep):
     """
     Converts specified columns to a new dtype using .astype().
     This is used to convert pyarrow lists to 'object' (safe for
@@ -143,7 +104,7 @@ class AsType(Sep3DStep):
         # 3. Apply the conversion to all partitions
         return ddf.map_partitions(convert_partition, meta=new_meta)
 
-class ComplexToFloat(Sep3DStep):
+class ComplexToFloat(ProcessingStep):
     """
     Converts a column of complex values (e.g., complex64) into interleaved 
     float values (e.g., float32) using a view. 
@@ -158,7 +119,8 @@ class ComplexToFloat(Sep3DStep):
     def apply(self, ddf: dd.DataFrame) -> dd.DataFrame:
 
         def _view_as_float(df: pd.DataFrame) -> pd.DataFrame:
-
+            if df.empty or len(df) == 0:
+                return df
             matrix = np.stack(np.asarray(df[self.col].values))
             
             # The last dimension doubles in size.
@@ -176,7 +138,7 @@ class ComplexToFloat(Sep3DStep):
         return ddf.map_partitions(_view_as_float, meta=ddf._meta)
 
 
-class FloatToComplex(Sep3DStep):
+class FloatToComplex(ProcessingStep):
     """
     Reconstructs complex values from interleaved float values.
     The resulting array length will be ns / 2.
@@ -205,7 +167,7 @@ class FloatToComplex(Sep3DStep):
 
         return ddf.map_partitions(_view_as_complex, meta=ddf)
 
-class Window(Sep3DStep):
+class Window(ProcessingStep):
 
     def __init__(self, params: Dict[str, Dict[str, Union[int, float]]]):
         super().__init__("Window", params=params)
@@ -235,7 +197,7 @@ class Window(Sep3DStep):
         # Apply the filter using Dask's .query()
         return ddf.query(full_query)
 
-class Bin(Sep3DStep):
+class Bin(ProcessingStep):
     """
     Calculates bin indices for specified keys onto a regular grid.
     This step is embarrassingly parallel (no shuffle).
@@ -270,7 +232,7 @@ class Bin(Sep3DStep):
 
         return ddf
     
-class Sort(Sep3DStep):
+class Sort(ProcessingStep):
     """
     Sorts the Dask DataFrame globally by the specified bin keys.
     This triggers a Dask shuffle operation (expensive).
@@ -282,7 +244,7 @@ class Sort(Sep3DStep):
     def apply(self, ddf: dd.DataFrame) -> dd.DataFrame:
         return ddf.sort_values(self.keys)
         
-class SetIndex(Sep3DStep):
+class SetIndex(ProcessingStep):
     """
     Set the Dask DataFrame index to the specified key.
     """
@@ -295,7 +257,7 @@ class SetIndex(Sep3DStep):
     def apply(self, ddf: dd.DataFrame) -> dd.DataFrame:
         return ddf.set_index(self.key, sorted=self.sorted, sort=self.sort)
     
-class Stack(Sep3DStep):
+class Stack(ProcessingStep):
     """Stacks traces and averages header values within each bin."""
     def __init__(self, group_by: List[str], data_column: str = 'data'):
         super().__init__("Stack", group_by=group_by, data_column=data_column)
@@ -334,13 +296,10 @@ class Stack(Sep3DStep):
         stacked_ddf = ddf.groupby(self.group_by).apply(_stack_and_avg, meta=apply_meta, include_groups=False)
         result_ddf = stacked_ddf.reset_index()
 
-        # --- FIX: Explicitly define the FINAL metadata after reset_index ---
         # This is the crucial part that solves the metadata error.
         final_meta = pd.DataFrame()
-        # 1. Add the grouping keys that were turned into columns by reset_index()
         for col in self.group_by:
             final_meta[col] = pd.Series(dtype=ddf[col].dtype)
-        # 2. Add the columns from the apply function's result
         for col, dtype in apply_meta.items():
             final_meta[col] = pd.Series(dtype=dtype)
 
@@ -349,7 +308,7 @@ class Stack(Sep3DStep):
         return result_ddf.map_partitions(lambda part: part, meta=final_meta)
     
 
-class Infill(Sep3DStep):
+class Infill(ProcessingStep):
     """
     Fills missing bins with empty traces for each group.
     This step should be run after Binning and Stacking.
@@ -384,15 +343,11 @@ class Infill(Sep3DStep):
             if group.empty:
                 return group
 
-            # --- FIX: Get the group ID from `group.name` instead of `group[col]` ---
-            # When you groupby, the grouping key is moved to the index/name attribute.
-            # It is no longer a column in the `group` DataFrame.
             group_name_vals = group.name
             if not isinstance(group_name_vals, tuple):
-                group_name_vals = (group_name_vals,) # Ensure it's iterable for zip
+                group_name_vals = (group_name_vals,) 
             
             group_id_vals = dict(zip(self.infill_by, group_name_vals))
-            # -------------------------------------------------------------------
 
             # Set bin indices as the index for easy reindexing
             group = group.set_index(self.bin_cols)
@@ -410,12 +365,10 @@ class Infill(Sep3DStep):
               infilled.loc[missing_mask, 'data'] = new_data
               infilled.loc[missing_mask, 'fold'] = 0
 
-            # 2. Use forward-fill then back-fill for all other header columns
             # This propagates the nearest neighbor's values into the empty bins.
             cols_to_fill = [c for c in infilled.columns if c not in ['data', 'fold'] + self.infill_by]
             infilled[cols_to_fill] = infilled[cols_to_fill].ffill().bfill()
             
-            # 3. Restore the constant group key values
             for col, val in group_id_vals.items():
                 infilled[col] = val
             
@@ -426,7 +379,7 @@ class Infill(Sep3DStep):
         # Group by the specified key (e.g., 'uniquenodeid') and apply the infill function
         return ddf.groupby(self.infill_by).apply(_infill_group, meta=meta, include_groups=False).reset_index(drop=True)
 
-class Enumerate(Sep3DStep):
+class Enumerate(ProcessingStep):
     """
     Assigns a unique, sequential integer ID to groups of rows based on the
     values in one or more columns. This is a Dask equivalent of 
@@ -456,11 +409,8 @@ class Enumerate(Sep3DStep):
 
     def apply(self, ddf: dd.DataFrame) -> dd.DataFrame:
     
-        # 2. Use groupby().ngroup() to get unique, sequential IDs
-        # This is the Dask operation that performs the global enumeration.
         unique_combinations = ddf[self.group_by_cols].drop_duplicates().compute()
         
-        # IMPORTANT: Sort to ensure deterministic, consistent ordering
         unique_combinations = unique_combinations.sort_values(
             by=self.group_by_cols
         ).reset_index(drop=True)
@@ -471,8 +421,6 @@ class Enumerate(Sep3DStep):
             dtype=np.int32
         )
         
-        # Step 3: Convert to Dask DataFrame with SINGLE partition
-        # This is crucial - multiple partitions can cause merge issues
         global_id_map = dd.from_pandas(unique_combinations, npartitions=1)
 
         result_ddf = ddf.merge(
@@ -483,7 +431,7 @@ class Enumerate(Sep3DStep):
         
         return result_ddf
 
-class Rotate(Sep3DStep):
+class Rotate(ProcessingStep):
     """
     Applies a 2D coordinate rotation to a pair of columns (x, y) by a 
     given angle. This is an embarrassingly parallel step.
@@ -524,7 +472,6 @@ class Rotate(Sep3DStep):
     def apply(self, ddf: dd.DataFrame) -> dd.DataFrame:
         
         # Use ddf.assign() to create the new columns in parallel
-        # We use .astype(np.float64) to ensure Dask metadata is correct
         result_ddf = ddf.assign(**{
             self.new_x_col: lambda df: (
                 df[self.x_col] * self.cos_theta - df[self.y_col] * self.sin_theta
@@ -537,7 +484,7 @@ class Rotate(Sep3DStep):
         
         return result_ddf
 
-class Merge(Sep3DStep):
+class Merge(ProcessingStep):
     """
     Merges the current Dask DataFrame with another Parquet dataset
     using an 'inner' join, which only keeps overlapping rows.
@@ -567,7 +514,7 @@ class Merge(Sep3DStep):
         return result_ddf
 
 
-class PZsum(Sep3DStep):
+class PZsum(ProcessingStep):
     """
     Separates the wavefield into Up-going and Down-going components.
     
@@ -604,12 +551,10 @@ class PZsum(Sep3DStep):
 
     def apply(self, ddf: dd.DataFrame) -> dd.DataFrame:
         
-        # 1. Split the dataset
         # We isolate P traces and Z traces
         ddf_p = ddf[ddf[self.type_col] == self.type_p]
         ddf_z = ddf.loc[ddf[self.type_col] == self.type_z, self.match_keys + [self.data_col]]
 
-        # 2. Align the data (Merge)
         # We MUST merge on geometry keys to ensure we don't mix up traces.
         # 'suffixes' keeps P columns as is, adds '_z' to Z columns.
         merged = ddf_p.merge(
@@ -619,7 +564,6 @@ class PZsum(Sep3DStep):
             suffixes=('', '_z')
         )
         
-        # 3. Define the calculation (runs on each partition)
         def calc_up_down(df: pd.DataFrame) -> pd.DataFrame:
             # Stack arrays into a matrix for fast vectorized math
             # p_matrix shape: (n_traces, n_samples)
@@ -649,7 +593,6 @@ class PZsum(Sep3DStep):
             # Concatenate vertically to return a single dataframe
             return pd.concat([df_up, df_down], ignore_index=True)
 
-        # 4. Apply using map_partitions
         # The output metadata is strictly the same as the P input (ddf_p)
         # because we dropped the _z columns inside the function.
         result_ddf = merged.map_partitions(
@@ -659,7 +602,7 @@ class PZsum(Sep3DStep):
 
         return result_ddf
 
-class Bandpass(Sep3DStep):
+class Bandpass(ProcessingStep):
     """
     Applies a Butterworth bandpass filter to the data column.
     """
@@ -696,25 +639,20 @@ class Bandpass(Sep3DStep):
     def apply(self, ddf: dd.DataFrame) -> dd.DataFrame:
         
         def _apply_filter_partition(df: pd.DataFrame) -> pd.DataFrame:
-            # 2. Convert column of lists to 2D NumPy Matrix
             traces_matrix = np.stack(np.asarray(df[self.data_col].values))
             
-            # 3. Apply the Scipy Filter
             filtered_matrix = self.filter(self.sos, traces_matrix, axis=self.axis)
             
-            # 4. Assign back to DataFrame
             df = df.copy()
             
-            # Convert 2D matrix back to list of 1D arrays
             df[self.data_col] = list(filtered_matrix)
 
             return df
 
-        # 5. Map partitions
         # The metadata (schema) does not change, so we reuse ddf._meta
         return ddf.map_partitions(_apply_filter_partition, meta=ddf._meta)
 
-class Math(Sep3DStep):
+class Math(ProcessingStep):
     """
     Applies basic arithmetic (add, sub, mul, div) to a specific column.
     Automatically handles both scalar headers (e.g., sx, ry) and 
@@ -748,12 +686,9 @@ class Math(Sep3DStep):
             
             df = df.copy()
             
-            # 1. Inspect the first element to check if we are dealing with arrays (traces)
-            #    or simple scalars (headers).
             first_val = df[self.col].iloc[0]
             is_array_column = isinstance(first_val, (np.ndarray, list))
 
-            # 2. Extract data as a NumPy array/matrix
             if is_array_column:
                 # Stack lists into a 2D matrix for vectorized math
                 # Shape: (n_traces, n_samples)
@@ -763,7 +698,6 @@ class Math(Sep3DStep):
                 # Shape: (n_traces,)
                 values = df[self.col].values
 
-            # 3. Perform the arithmetic
             if self.op == 'add':
                 values = values + self.val
             elif self.op == 'sub':
@@ -775,7 +709,6 @@ class Math(Sep3DStep):
             elif self.op == 'pow':
                 values = values ** self.val
 
-            # 4. Assign back to DataFrame
             if is_array_column:
                 # Convert 2D matrix back to list of 1D arrays
                 df[self.col] = list(values)
@@ -787,7 +720,7 @@ class Math(Sep3DStep):
 
         return ddf.map_partitions(_apply_math, meta=ddf._meta)
 
-class FFT(Sep3DStep):
+class FFT(ProcessingStep):
     """
     Performs a Fast Fourier Transform (1D) along the trace axis.
     Converts Time Domain -> Frequency Domain (or vice versa).
@@ -813,10 +746,8 @@ class FFT(Sep3DStep):
         def _apply_fft(df: pd.DataFrame) -> pd.DataFrame:
             if df.empty: return df
             
-            # 1. Stack into Matrix (n_traces, n_samples)
             matrix = np.stack(np.asarray(df[self.col].values))
             
-            # 2. Perform FFT or IFFT
             if self.inverse:
                 res_matrix = np.fft.ifft(matrix, n=self.n, axis=-1, norm='ortho')
             else:
@@ -828,9 +759,7 @@ class FFT(Sep3DStep):
 
         return ddf.map_partitions(_apply_fft, meta=ddf._meta)
 
-from scipy.interpolate import interp1d
-
-class Subsample(Sep3DStep):
+class Subsample(ProcessingStep):
     """
     Resamples data traces from an input geometry to a target geometry.
     This performs simultaneous Interpolation and Windowing.
@@ -895,7 +824,7 @@ class Subsample(Sep3DStep):
         return ddf.map_partitions(_resample_partition, meta=ddf._meta)
 
 
-class HMO(Sep3DStep):
+class HMO(ProcessingStep):
     """
     """
     def __init__(self, 
@@ -958,7 +887,7 @@ class HMO(Sep3DStep):
         # Metadata doesn't change, so we can reuse ddf._meta
         return ddf.map_partitions(_apply_hmo_partition, meta=ddf._meta)
 
-class PartitionByHeader(Sep3DStep):
+class PartitionByHeader(ProcessingStep):
     """
     Repartition the dataset so that each partition contains exactly 
     'count' unique values of the specified key (e.g., 5 shots per partition).
@@ -997,7 +926,7 @@ class PartitionByHeader(Sep3DStep):
         print(f"Result: {len(divisions)-1} partitions for {len(unique_keys)} unique keys.")
         return ddf.set_index(self.key, divisions=divisions, sorted=False).reset_index()
 
-class FilterByValues(Sep3DStep):
+class FilterByValues(ProcessingStep):
     """
     Filters the dataset to only include rows where 'key' is present 
     in the provided 'keep_values' list.
@@ -1025,13 +954,52 @@ class FilterByValues(Sep3DStep):
         # Standard column filtering
         return ddf[ddf[self.key].isin(self.keep_values)]
 
-def series_to_pyarrow(series):
-    arr = pa.array(series)
-    if isinstance(arr, pa.lib.ChunkedArray):
-        arr = arr.combine_chunks()
-    return arr.values
 
-def to_pyarrow_list(arr, list_len):
-    ch = len(arr) // list_len
-    offsets = np.arange(0, len(arr) + ch, ch, dtype=int)
-    return pa.ListArray.from_arrays(offsets, arr)
+class SplitTrace(ProcessingStep):
+    def __init__(self, n_splits, ds, col='data', origin=0.0):
+        super().__init__("SplitTrace", n_splits=n_splits, origin=origin, ds=ds, col=col)
+        self.n_splits = n_splits
+        self.origin = origin
+        self.ds = ds
+        self.col = col
+
+    def apply(self, ddf: dd.DataFrame) -> dd.DataFrame:
+        meta = ddf._meta.copy()
+        meta['trace_origin'] = 0.0
+        
+        def _split_partition(df: pd.DataFrame) -> pd.DataFrame:
+            if df.empty: 
+                return df
+
+            # Stack traces into a 2D matrix: (n_traces, n_samples)
+            matrix = np.stack(df[self.col].values)
+            n_traces = matrix.shape[0]
+            
+            # Drop the data column temporarily
+            df_meta = df.drop(columns=[self.col])
+            
+            # Split along time axis (axis=1)
+            splits = np.array_split(matrix, self.n_splits, axis=1)
+            
+            # Repeat metadata n_splits times per trace
+            new_df = df_meta.loc[df_meta.index.repeat(self.n_splits)].reset_index(drop=True)
+
+            combined_data = []
+            for trace_idx in range(n_traces):
+                for split_idx in range(self.n_splits):
+                    combined_data.append(splits[split_idx][trace_idx])
+            
+            new_df[self.col] = combined_data
+
+            # Calculate time origins for each split window
+            lengths = [s.shape[1] for s in splits]
+            offsets = np.cumsum([0] + lengths[:-1])
+            split_origins = self.origin + (offsets * self.ds)
+            
+            # Tile origins to match interleaved order
+            new_df['trace_origin'] = np.tile(split_origins, n_traces)
+
+            return new_df[meta.columns]
+
+        return ddf.map_partitions(_split_partition, meta=meta)
+

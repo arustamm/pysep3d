@@ -954,3 +954,52 @@ class FilterByValues(ProcessingStep):
         # Standard column filtering
         return ddf[ddf[self.key].isin(self.keep_values)]
 
+
+class SplitTrace(ProcessingStep):
+    def __init__(self, n_splits, ds, col='data', origin=0.0):
+        super().__init__("SplitTrace", n_splits=n_splits, origin=origin, ds=ds, col=col)
+        self.n_splits = n_splits
+        self.origin = origin
+        self.ds = ds
+        self.col = col
+
+    def apply(self, ddf: dd.DataFrame) -> dd.DataFrame:
+        meta = ddf._meta.copy()
+        meta['trace_origin'] = 0.0
+        
+        def _split_partition(df: pd.DataFrame) -> pd.DataFrame:
+            if df.empty: 
+                return df
+
+            # Stack traces into a 2D matrix: (n_traces, n_samples)
+            matrix = np.stack(df[self.col].values)
+            n_traces = matrix.shape[0]
+            
+            # Drop the data column temporarily
+            df_meta = df.drop(columns=[self.col])
+            
+            # Split along time axis (axis=1)
+            splits = np.array_split(matrix, self.n_splits, axis=1)
+            
+            # Repeat metadata n_splits times per trace
+            new_df = df_meta.loc[df_meta.index.repeat(self.n_splits)].reset_index(drop=True)
+
+            combined_data = []
+            for trace_idx in range(n_traces):
+                for split_idx in range(self.n_splits):
+                    combined_data.append(splits[split_idx][trace_idx])
+            
+            new_df[self.col] = combined_data
+
+            # Calculate time origins for each split window
+            lengths = [s.shape[1] for s in splits]
+            offsets = np.cumsum([0] + lengths[:-1])
+            split_origins = self.origin + (offsets * self.ds)
+            
+            # Tile origins to match interleaved order
+            new_df['trace_origin'] = np.tile(split_origins, n_traces)
+
+            return new_df[meta.columns]
+
+        return ddf.map_partitions(_split_partition, meta=meta)
+
